@@ -25,19 +25,13 @@ class DataFile:
         """
         self.input_data_path = file_path
 
-        if file_path.endswith('.csv'):
-            try:
-                self.input_dataframe = pd.read_csv(file_path, index_col=0)
-            except Exception as e:
-                print("Error loading the CSV file:", e)
-
-        elif file_path.endswith(('.xlsx', '.xls')):
-            try:
-                self.input_dataframe = pd.read_excel(file_path, sheet_name=0, index_col=0)
-            except Exception as e:
-                print("Error loading the Excel file:", e)
+        lower_path = file_path.lower()
+        if lower_path.endswith('.csv'):
+            self.input_dataframe = pd.read_csv(file_path, index_col=0)
+        elif lower_path.endswith(('.xlsx', '.xls')):
+            self.input_dataframe = pd.read_excel(file_path, sheet_name=0, index_col=0)
         else:
-            print("Error: Unrecognized file format.")
+            raise ValueError(f"Unrecognized file format: {file_path}")
 
         return self.input_dataframe
 

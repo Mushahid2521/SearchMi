@@ -8,9 +8,9 @@ class PandasModel(QtCore.QAbstractTableModel):
     A basic model to interface a Pandas DataFrame with a QTableView.
     """
 
-    def __init__(self, df=pd.DataFrame(), parent=None):
+    def __init__(self, df=None, parent=None):
         super().__init__(parent)
-        self._df = df
+        self._df = df if df is not None else pd.DataFrame()
 
     def rowCount(self, parent=None):
         return len(self._df.index)

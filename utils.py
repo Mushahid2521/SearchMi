@@ -1,7 +1,8 @@
 import openpyxl
+from GeneticAlgorithm import GeneticAlgorithm
 
 
-def create_search_result_track_output_genetic_algorithm(sa_tracking_dict, file_path):
+def create_search_result_track_output_genetic_algorithm(sa_tracking_dict, file_path, fdr_q_value=None, fdr_df=None):
     wb = openpyxl.Workbook()
 
     sheet1 = wb.active
@@ -10,9 +11,17 @@ def create_search_result_track_output_genetic_algorithm(sa_tracking_dict, file_p
     last_generation = max(sa_tracking_dict.keys())
     best_solution = sa_tracking_dict.get(last_generation)
     sheet1.cell(row=1, column=1).value = "Best solution:"
-    sheet1.cell(row=2, column=1).value = f"P-value: {best_solution['best_score']}"
+    formatted_best_p = GeneticAlgorithm.format_log_value(best_solution['best_score'])
+    sheet1.cell(row=2, column=1).value = f"P-value: {formatted_best_p}"
 
-    for row_idx, species in enumerate(sorted(best_solution['best_solution']), start=3):
+    # Write FDR Q-value if provided
+    if fdr_q_value is not None:
+        sheet1.cell(row=3, column=1).value = f"FDR Q-value: {fdr_q_value}"
+        start_row = 4
+    else:
+        start_row = 3
+
+    for row_idx, species in enumerate(sorted(best_solution['best_solution']), start=start_row):
         sheet1.cell(row=row_idx, column=1).value = species
 
     sheet2 = wb.create_sheet(title="Generations")
@@ -26,7 +35,7 @@ def create_search_result_track_output_genetic_algorithm(sa_tracking_dict, file_p
         details = sa_tracking_dict.get(gen)
 
         sheet2.cell(row=row_index, column=1).value = gen
-        sheet2.cell(row=row_index, column=2).value = details["best_score"]
+        sheet2.cell(row=row_index, column=2).value = GeneticAlgorithm.format_log_value(details["best_score"])
 
         sorted_solution = sorted(details['best_solution'])
 
@@ -36,6 +45,20 @@ def create_search_result_track_output_genetic_algorithm(sa_tracking_dict, file_p
             col_index += 1
 
         row_index += 1
+
+    # Save top 50 FDR-corrected candidate combinations in a separate sheet
+    if fdr_df is not None:
+        sheet3 = wb.create_sheet(title="FDR_Top_Combinations")
+        headers = ["Rank", "Raw_P_Value", "FDR_Q_Value", "Significant_0.05", "Feature_Count"]
+        for col_idx, header in enumerate(headers, start=1):
+            sheet3.cell(row=1, column=col_idx).value = header
+
+        for rank, (_, row) in enumerate(fdr_df.head(50).iterrows(), start=1):
+            sheet3.cell(row=rank + 1, column=1).value = rank
+            sheet3.cell(row=rank + 1, column=2).value = row['Raw_P_Value']
+            sheet3.cell(row=rank + 1, column=3).value = row['FDR_Q_Value']
+            sheet3.cell(row=rank + 1, column=4).value = bool(row['Significant_0.05'])
+            sheet3.cell(row=rank + 1, column=5).value = sum(row['Combination'])
 
     wb.save(file_path)
 

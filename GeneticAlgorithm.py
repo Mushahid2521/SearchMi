@@ -1,8 +1,10 @@
 import random
 import pickle
 from concurrent.futures import ThreadPoolExecutor
-from scipy.stats import mannwhitneyu, ttest_ind, f_oneway, kruskal
+from scipy.stats import mannwhitneyu, ttest_ind, f_oneway, kruskal, norm, t, f, chi2
 import pandas as pd
+import math
+import numpy as np
 
 
 class GeneticAlgorithm:
@@ -47,7 +49,7 @@ class GeneticAlgorithm:
         self.pop_size = 300
         self.num_generations = 125
         self.num_parents = 50
-        self.objective_function = "Mann-Whitney"
+        self.objective_function = "Mann-Whitney U-test"
         self.hypothesis_selection = 'two-sided'
         self.signature_type = 'positive'
         self.output_label_categories = None
@@ -63,7 +65,10 @@ class GeneticAlgorithm:
         self.current_population = []
         self.next_population = []
         self.current_best_solution = []
+        self.current_best_combination = None
         self.current_best_score = float('inf')
+        self.current_best_q_value = None
+        self.current_best_log_q_value = None
         self.no_improvement_counter = 0
         self.current_generation = -1
         self.tracking_generations = {}
@@ -74,7 +79,10 @@ class GeneticAlgorithm:
         self.current_population = []
         self.next_population = []
         self.current_best_solution = []
+        self.current_best_combination = None
         self.current_best_score = float('inf')
+        self.current_best_q_value = None
+        self.current_best_log_q_value = None
         self.no_improvement_counter = 0
         self.current_generation = -1
         self.tracking_generations = {}
@@ -83,29 +91,68 @@ class GeneticAlgorithm:
         pass
         # random.seed(self.random_seed)
 
+    @staticmethod
+    def format_log_value(log_val):
+        """Converts natural log(p) or log(q) into a scientific notation string."""
+        if log_val is None:
+            return None
+        if log_val >= 0.0:
+            return "1.0000e+00"
+        log10_val = log_val / math.log(10)
+        exponent = math.floor(log10_val)
+        mantissa = 10 ** (log10_val - exponent)
+        return f"{mantissa:.4f}e{exponent:+d}"
+
     def _t_test_cost_function(self, GroupA_data, GroupB_data):
-        # Welch's T-test
-        if self.hypothesis_selection == 'one-sided':
-            if self.signature_type == 'positive':
-                stat, p_value = ttest_ind(a=GroupA_data, b=GroupB_data, equal_var=False, alternative='greater')
-            else:
-                stat, p_value = ttest_ind(a=GroupA_data, b=GroupB_data, equal_var=False, alternative='less')
-            return p_value
-        elif self.hypothesis_selection == 'two-sided':
-            stat, p_value = ttest_ind(a=GroupA_data, b=GroupB_data, equal_var=False, alternative='two-sided')
-            return p_value
+        alt = 'two-sided' if self.hypothesis_selection == 'two-sided' else (
+            'greater' if self.signature_type == 'positive' else 'less'
+        )
+        stat, p_value = ttest_ind(a=GroupA_data, b=GroupB_data, equal_var=False, alternative=alt)
+
+        if p_value > 1e-300:
+            return math.log(p_value)
+
+        # Welch-Satterthwaite degrees of freedom
+        n1, n2 = len(GroupA_data), len(GroupB_data)
+        v1, v2 = np.var(GroupA_data, ddof=1), np.var(GroupB_data, ddof=1)
+        df = ((v1 / n1 + v2 / n2) ** 2) / (
+            ((v1 / n1) ** 2) / (n1 - 1) + ((v2 / n2) ** 2) / (n2 - 1)
+        )
+
+        if alt == 'greater':
+            return float(t.logsf(stat, df))
+        elif alt == 'less':
+            return float(t.logsf(-stat, df))
+        else:
+            return float(math.log(2.0) + t.logsf(abs(stat), df))
 
     def _mann_whitney_u_test(self, GroupA_data, GroupB_data):
-        if self.hypothesis_selection == 'one-sided':
-            if self.signature_type == 'positive':
-                stat, p_value = mannwhitneyu(GroupA_data, GroupB_data, alternative='greater')
-            else:
-                stat, p_value = mannwhitneyu(GroupA_data, GroupB_data, alternative='less')
-            return p_value
+        alt = 'two-sided' if self.hypothesis_selection == 'two-sided' else (
+            'greater' if self.signature_type == 'positive' else 'less'
+        )
+        stat, p_value = mannwhitneyu(GroupA_data, GroupB_data, alternative=alt)
 
-        elif self.hypothesis_selection == 'two-sided':
-            stat, p_value = mannwhitneyu(GroupA_data, GroupB_data, alternative='two-sided')
-            return p_value
+        if p_value > 1e-300:
+            return math.log(p_value)
+
+        # Normal approximation with tie correction for extreme p-values
+        n1, n2 = len(GroupA_data), len(GroupB_data)
+        n = n1 + n2
+        _, counts = np.unique(np.concatenate([GroupA_data, GroupB_data]), return_counts=True)
+        tie_term = np.sum(counts ** 3 - counts)
+        sigma = math.sqrt((n1 * n2 / 12.0) * ((n + 1) - tie_term / (n * (n - 1))))
+        if sigma == 0:
+            return 0.0
+
+        mu = (n1 * n2) / 2.0
+        z = (stat - mu) / sigma
+
+        if alt == 'greater':
+            return float(norm.logsf(z))
+        elif alt == 'less':
+            return float(norm.logsf(-z))
+        else:
+            return float(math.log(2.0) + norm.logsf(abs(z)))
 
     def _calculate_cost_two_groups(self, species_list):
         """
@@ -136,6 +183,7 @@ class GeneticAlgorithm:
         if self.objective_function == "Welch's T-test":
             p_val = self._t_test_cost_function(GroupA_data=GroupA_data, GroupB_data=GroupB_data)
             return p_val
+        return None
 
     def _calculate_cost_three_groups(self, species_list):
         """
@@ -156,12 +204,17 @@ class GeneticAlgorithm:
         GroupC_data = data[data[self.output_column] == self.output_label_categories[2]]['richness']
 
         if self.objective_function == "One Way-ANOVA":
-            _, p_value = f_oneway(GroupA_data, GroupB_data, GroupC_data)
-            return p_value
+            f_stat, p_value = f_oneway(GroupA_data, GroupB_data, GroupC_data)
+            if p_value > 1e-300:
+                return math.log(p_value)
+            dfn = 2
+            dfd = len(GroupA_data) + len(GroupB_data) + len(GroupC_data) - 3
+            return float(f.logsf(f_stat, dfn, dfd))
 
         if self.objective_function == "Kruskal-Wallis H-test":
-            _, p_val = kruskal(GroupA_data, GroupB_data, GroupC_data)
-            return p_val
+            h_stat, p_val = kruskal(GroupA_data, GroupB_data, GroupC_data)
+            return math.log(p_val) if p_val > 1e-300 else float(chi2.logsf(h_stat, df=2))
+        return None
 
     def get_species_name(self, best_solution):
         """
@@ -197,6 +250,7 @@ class GeneticAlgorithm:
             p_val = self._calculate_cost_three_groups(combination_species)
             self._cost_cache[combination_key] = p_val
             return p_val
+        return None
 
     def _create_population(self, pop_size, num_items):
         """
@@ -294,6 +348,7 @@ class GeneticAlgorithm:
         if this_pop_best_score < self.current_best_score:
             self.current_best_score = this_pop_best_score
             self.current_best_solution = this_pop_best_solution
+            self.current_best_combination = self.current_population[this_pop_best_score_idx]
             self.no_improvement_counter = 0
         else:
             self.no_improvement_counter += 1
@@ -305,3 +360,51 @@ class GeneticAlgorithm:
             # Mutation
             offspring = self._mutate(offspring)
             self.next_population = elites + parents + offspring
+
+    def calculate_fdr(self, alpha=0.05):
+        """
+        Performs Benjamini-Hochberg FDR correction in log-space across all
+        evaluated combinations in self._cost_cache (no float64 underflow).
+        """
+        if not self._cost_cache:
+            return pd.DataFrame(columns=[
+                'Combination', 'Log_P_Value', 'Log_FDR_Q_Value',
+                'Raw_P_Value', 'FDR_Q_Value', 'Significant_0.05'
+            ])
+
+        combinations = list(self._cost_cache.keys())
+        log_p_values = np.array(list(self._cost_cache.values()), dtype=np.float64)
+
+        m = len(log_p_values)
+        order = np.argsort(log_p_values)  # ascending (most negative = smallest p-value first)
+        sorted_log_p = log_p_values[order]
+
+        ranks = np.arange(1, m + 1, dtype=np.float64)
+        log_q_raw = sorted_log_p + math.log(m) - np.log(ranks)
+
+        # Enforce monotonicity from largest p-value back to smallest, capped at ln(1) = 0
+        log_q_sorted = np.minimum(0.0, np.minimum.accumulate(log_q_raw[::-1])[::-1])
+
+        # Unsort back to original order
+        log_q_values = np.empty_like(log_q_sorted)
+        log_q_values[order] = log_q_sorted
+
+        log_alpha = math.log(alpha)
+        reject = log_q_values <= log_alpha
+
+        fdr_df = pd.DataFrame({
+            'Combination': combinations,
+            'Log_P_Value': log_p_values,
+            'Log_FDR_Q_Value': log_q_values,
+            'Raw_P_Value': [self.format_log_value(lp) for lp in log_p_values],
+            'FDR_Q_Value': [self.format_log_value(lq) for lq in log_q_values],
+            'Significant_0.05': reject
+        })
+
+        fdr_df = fdr_df.sort_values(by='Log_P_Value').reset_index(drop=True)
+
+        # Save both formatted string and log value for the best solution
+        self.current_best_q_value = fdr_df.iloc[0]['FDR_Q_Value']
+        self.current_best_log_q_value = fdr_df.iloc[0]['Log_FDR_Q_Value']
+
+        return fdr_df

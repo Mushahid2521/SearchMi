@@ -10,7 +10,7 @@ import random
 
 
 class SearchWorker(QObject):
-    signal_to_update_progress = pyqtSignal(int, int, float, list, bool)
+    signal_to_update_progress = pyqtSignal(int, int, float, str, list, bool)
     signal_to_pause_search = pyqtSignal()
     signal_to_stop_search = pyqtSignal(str)
 
@@ -63,9 +63,11 @@ class SearchWorker(QObject):
 
         # Run one iteration
         self.ga_data.run_one_iteration()
+        self.ga_data.calculate_fdr()
         generation_no = self.ga_data.current_generation
         cost_value = self.ga_data.tracking_generations[generation_no].get('best_score')
         best_solution = self.ga_data.tracking_generations[generation_no].get('best_solution')
+        q_value = self.ga_data.current_best_q_value or ""
 
         should_break = False
         if self.ga_data.stop_strategy:
@@ -79,6 +81,7 @@ class SearchWorker(QObject):
             current_gen,
             generation_no,
             cost_value,
+            q_value,
             best_solution,
             should_break
         )
@@ -326,11 +329,14 @@ class GeneticAlgorithmPageWidget(QWidget):
             self.species_list.addItem(spp)
         self.species_list.scrollToTop()
 
-    def update_search_progress(self, i, generation_no, cost_value, best_solution, should_break):
+    def update_search_progress(self, i, generation_no, cost_value, q_value, best_solution, should_break):
         """Update the UI with the latest search progress."""
         self.results_list.scrollToTop()
-        self.results_list.insertItem(0,
-                                     f"Generation: {generation_no} | P-value: {cost_value} | Total: {len(best_solution)}")
+        formatted_p = GeneticAlgorithm.format_log_value(cost_value)
+        self.results_list.insertItem(
+            0,
+            f"Generation: {generation_no} | P-value: {formatted_p} | Q-value: {q_value} | Total: {len(best_solution)}"
+        )
 
         self.species_list.clear()
         for sp in best_solution:
@@ -375,4 +381,10 @@ class GeneticAlgorithmPageWidget(QWidget):
         )
 
         if file_path:
-            create_search_result_track_output_genetic_algorithm(self.ga_data.tracking_generations, file_path)
+            fdr_df = self.ga_data.calculate_fdr(alpha=0.05)
+            create_search_result_track_output_genetic_algorithm(
+                self.ga_data.tracking_generations,
+                file_path,
+                fdr_q_value=self.ga_data.current_best_q_value,
+                fdr_df=fdr_df
+            )
